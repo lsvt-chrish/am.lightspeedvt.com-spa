@@ -197,6 +197,34 @@
         <p v-if="saveError" class="mt-1 text-danger small">{{ saveError }}</p>
       </div>
 
+      <div
+        class="form__group form__group--active"
+        :class="{ 'form__group--invalid': downloadError && !veteranName.trim() }"
+      >
+        <input
+          id="veteran-name"
+          v-model="veteranName"
+          type="text"
+          class="form__control"
+          placeholder=" "
+        />
+        <label class="form__label" for="veteran-name">Veteran's full name</label>
+        <p class="form__message text-muted small">
+          Appears on the downloaded PDF. Correct it if it's not right.
+        </p>
+      </div>
+      <!-- Outside the form__group: the host CSS reorders form__message below any sibling. -->
+      <div class="mb-4">
+        <button
+          type="button"
+          class="btn btn-outline-secondary"
+          @click="downloadPDF"
+        >
+          Download PDF
+        </button>
+        <p v-if="downloadError" class="mt-1 text-danger small" role="alert">{{ downloadError }}</p>
+      </div>
+
       <div v-if="attemptNumber < 5" class="form__group form__group--active form__group--hidden-label">
         <textarea
           v-model="feedback"
@@ -414,6 +442,7 @@ onMounted(async () => {
   ]
 
   hydrateSavedStatement()
+  prefillVeteranName()
 })
 
 onUnmounted(() => {
@@ -495,6 +524,9 @@ const errorBanner = ref(null)
 const saving = ref(false)
 const saved = ref(false)
 const saveError = ref('')
+// Only used on the downloaded PDF; not part of the generation request.
+const veteranName = ref('')
+const downloadError = ref('')
 // The exact request body sent to /api/vetcomm/statements for the current
 // `statement`, kept so Save-for-later can submit the full interaction
 // (inputs + output), not just the generated text.
@@ -563,6 +595,23 @@ async function hydrateSavedStatement() {
     // Network error -- fall through to the blank form.
   } finally {
     loadingInitial.value = false
+  }
+}
+
+// Best-effort prefill (same lookup as BuddyStatementPage.vue). Leaves the
+// field blank and editable on any failure, and never overwrites typed input.
+async function prefillVeteranName() {
+  const userId = readCookie('LSVT_GUSERID')
+  if (!userId) return
+  try {
+    const res = await fetch(`/api/vetcomm/veteran-name/${encodeURIComponent(userId)}`, {
+      credentials: 'include',
+    })
+    if (!res.ok) return
+    const data = await res.json()
+    if (data.name && !veteranName.value.trim()) veteranName.value = data.name
+  } catch (e) {
+    // Network error -- the veteran can type their name in.
   }
 }
 
@@ -650,6 +699,7 @@ async function callApi(body) {
     copied.value = false
     saved.value = false
     saveError.value = ''
+    downloadError.value = ''
   } catch (e) {
     errorMessage.value = 'Network error contacting the server.'
     await nextTick()
@@ -718,6 +768,7 @@ function startOver() {
   copied.value = false
   saved.value = false
   saveError.value = ''
+  downloadError.value = ''
 }
 
 // (form fields themselves are intentionally left populated on startOver so
@@ -796,6 +847,68 @@ async function saveStatement() {
   } finally {
     saving.value = false
   }
+}
+
+function escapeHTML(s) {
+  return (s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+}
+
+// PDF via the browser print dialog, same approach as the simple statement
+// download in BuddyStatementPage.vue.
+function downloadPDF() {
+  downloadError.value = ''
+  if (!veteranName.value.trim()) {
+    downloadError.value = "Please enter the veteran's full name before downloading."
+    return
+  }
+  const w = window.open('', '_blank')
+  if (!w) {
+    downloadError.value = 'Please allow pop-ups so we can open the PDF preview.'
+    return
+  }
+  w.document.write(buildDownloadHTML())
+  w.document.close()
+  setTimeout(() => { w.focus(); w.print() }, 300)
+}
+
+// Standalone printable document, styled to match the buddy statement letter
+// but worded for the veteran as the author.
+function buildDownloadHTML() {
+  const veteran = escapeHTML(veteranName.value.trim())
+  const conditionName = (lastRequest.value?.condition?.name || '').trim()
+  const regarding = conditionName ? `VA Disability Claim, ${conditionName}` : 'VA Disability Claim'
+  const today = new Date().toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' })
+  return `<!DOCTYPE html><html><head><meta charset="UTF-8"><title>Personal Statement of ${veteran}</title>
+    <style>
+      body { font-family: 'Times New Roman', Times, serif; max-width: 700px; margin: 40px auto; padding: 0 40px; color: #000; line-height: 1.7; font-size: 12pt; }
+      .title-block { text-align: center; margin-bottom: 30px; border-bottom: 2px solid #000; padding-bottom: 16px; }
+      h1 { font-size: 15pt; margin: 0 0 6px; letter-spacing: 0.5px; font-weight: bold; }
+      .for-line { font-size: 13pt; margin: 0; }
+      .meta { margin-bottom: 24px; font-size: 11pt; }
+      .meta div { margin-bottom: 4px; }
+      .salutation { margin: 24px 0 16px; }
+      .statement { margin: 16px 0 30px; text-align: justify; white-space: pre-line; }
+      .certification { margin-top: 30px; font-style: italic; }
+      .signature-block { margin-top: 40px; }
+      .sig-line { border-top: 1px solid #000; width: 320px; margin-top: 40px; padding-top: 4px; font-size: 10pt; }
+      @media print { body { margin: 20px auto; } }
+    </style></head><body>
+    <div class="title-block">
+      <h1>Personal Statement</h1>
+      <p class="for-line">of ${veteran}</p>
+    </div>
+    <div class="meta">
+      <div><strong>Date:</strong> ${today}</div>
+      <div><strong>Regarding:</strong> ${escapeHTML(regarding)}</div>
+    </div>
+    <div class="salutation">To whom it may concern:</div>
+    <div class="statement">${escapeHTML(statement.value.trim())}</div>
+    <div class="certification">I, ${veteran}, certify that the statements above are true and correct to the best of my knowledge and belief.</div>
+    <div class="signature-block">
+      <div class="sig-line">Name</div>
+      <div class="sig-line">Date</div>
+    </div>
+    </body></html>`
 }
 
 async function copyStatement() {
